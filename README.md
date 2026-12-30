@@ -2,6 +2,8 @@
 
 A frosted-glass, winter-themed personal planner **Progressive Web App (PWA)** built with vanilla HTML, CSS, JavaScript, and optional Firebase cloud sync. Installable on Windows, Android, and iOS.
 
+**Live App:** [https://celo-48d2d.web.app](https://celo-48d2d.web.app)
+
 ## Features
 
 - **Home Dashboard** — Greeting, live date & clock, mini calendar, dynamic sky theme (Auto / Day / Dusk / Night), snow animation, editable daily quote, Top 3 priorities, interactive water glass tracker, mood & energy check-in, and habits with streaks.
