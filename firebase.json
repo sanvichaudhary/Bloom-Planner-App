@@ -11,7 +11,10 @@
       "firestore.rules",
       "firestore.rules.example",
       "firebase-config.example.js",
+      "README.md",
+      ".git/**",
       ".vscode/**",
+      "**/.*/**",
       "**/.*",
       "**/node_modules/**"
     ],
