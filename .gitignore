@@ -1,0 +1,29 @@
+# Firebase local config & emulator files (keep private out of public repos)
+firebase-config.js
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# Environment & local secrets
+.env
+.env.*
+*.local
+*.pem
+*.key
+serviceAccount*.json
+
+# Editor & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.bak
+
+# Dependencies (if added later)
+node_modules/
+# Private admin panel, rules & project ID
+admin.html
+firestore.rules
+.firebaserc

@@ -1,0 +1,423 @@
+﻿rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signed() {
+      return request.auth != null;
+    }
+
+    function hasEmail() {
+      return signed()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
+    }
+
+    function hasVerifiedEmail() {
+      return hasEmail()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Replace with YOUR single verified admin email (must match cloud.js ADMIN_EMAIL).
+    function isAdmin() {
+      return hasVerifiedEmail()
+        && myEmail() == 'YOUR_ADMIN_EMAIL@example.com';
+    }
+
+    function validPlatform(p) {
+      return p in ['windows-pwa', 'android-pwa', 'ios-pwa', 'macos-pwa', 'linux-pwa', 'web-mobile', 'web-desktop', 'web'];
+    }
+
+    function pairIdFor(a, b) {
+      return a < b ? a + '__' + b : b + '__' + a;
+    }
+
+    function isActivePairMember(pid) {
+      return signed()
+        && exists(/databases/$(database)/documents/pairs/$(pid))
+        && get(/databases/$(database)/documents/pairs/$(pid)).data.active == true
+        && request.auth.uid in get(/databases/$(database)/documents/pairs/$(pid)).data.members;
+    }
+
+    function isActivePartner(a, b) {
+      let pid = pairIdFor(a, b);
+      return exists(/databases/$(database)/documents/pairs/$(pid))
+        && get(/databases/$(database)/documents/pairs/$(pid)).data.active == true
+        && a in get(/databases/$(database)/documents/pairs/$(pid)).data.members
+        && b in get(/databases/$(database)/documents/pairs/$(pid)).data.members;
+    }
+
+    function validUserPayload(uid) {
+      let d = request.resource.data;
+      let keysOk = d.keys().hasOnly(['email', 'emailLower', 'name', 'pairId', 'partnerUid', 'partnerName']);
+      let emailOk = !('email' in d) || (d.email is string && d.email.size() <= 254);
+      let emailLowerOk = !('emailLower' in d) || (
+        d.emailLower is string
+        && d.emailLower.size() <= 254
+        && d.emailLower == d.emailLower.lower()
+        && (!hasEmail() || d.emailLower == myEmail())
+      );
+      let nameOk = !('name' in d) || (d.name is string && d.name.size() <= 100);
+      let partnerNameOk = !('partnerName' in d) || d.partnerName == null || (d.partnerName is string && d.partnerName.size() <= 100);
+      let hasPair = ('pairId' in d) && d.pairId != null;
+      let pairOk = (
+        !hasPair
+        && (!('partnerUid' in d) || d.partnerUid == null)
+      ) || (
+        hasPair
+        && d.pairId is string
+        && d.pairId.size() > 0
+        && existsAfter(/databases/$(database)/documents/pairs/$(d.pairId))
+        && getAfter(/databases/$(database)/documents/pairs/$(d.pairId)).data.active == true
+        && uid in getAfter(/databases/$(database)/documents/pairs/$(d.pairId)).data.members
+        && (!('partnerUid' in d) || (
+          d.partnerUid is string
+          && d.partnerUid != uid
+          && d.partnerUid in getAfter(/databases/$(database)/documents/pairs/$(d.pairId)).data.members
+        ))
+      );
+      return keysOk && emailOk && emailLowerOk && nameOk && partnerNameOk && pairOk;
+    }
+
+    function validPendingInvitePayload(id) {
+      return hasVerifiedEmail()
+        && request.resource.data.keys().hasOnly(['fromUid', 'fromName', 'fromEmail', 'toEmail', 'status', 'at'])
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.fromEmail == myEmail()
+        && request.resource.data.fromName is string
+        && request.resource.data.fromName.size() <= 100
+        && request.resource.data.toEmail is string
+        && request.resource.data.toEmail.size() > 3
+        && request.resource.data.toEmail.size() <= 254
+        && request.resource.data.toEmail == request.resource.data.toEmail.lower()
+        && request.resource.data.toEmail != myEmail()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.at == request.time
+        && id == request.auth.uid + '__' + request.resource.data.toEmail;
+    }
+
+    function validInviteForPair(inviteId, members) {
+      return hasVerifiedEmail()
+        && inviteId is string
+        && inviteId.size() > 0
+        && exists(/databases/$(database)/documents/invites/$(inviteId))
+        && get(/databases/$(database)/documents/invites/$(inviteId)).data.status == 'pending'
+        && get(/databases/$(database)/documents/invites/$(inviteId)).data.toEmail == myEmail()
+        && get(/databases/$(database)/documents/invites/$(inviteId)).data.fromUid in members
+        && get(/databases/$(database)/documents/invites/$(inviteId)).data.fromUid != request.auth.uid;
+    }
+
+    function inviteAcceptedAfter(inviteId, pid) {
+      return existsAfter(/databases/$(database)/documents/invites/$(inviteId))
+        && getAfter(/databases/$(database)/documents/invites/$(inviteId)).data.status == 'accepted'
+        && getAfter(/databases/$(database)/documents/invites/$(inviteId)).data.acceptedBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/invites/$(inviteId)).data.pairId == pid;
+    }
+
+    function validNamesMap(names, members) {
+      return names is map
+        && names.keys().hasAll(members)
+        && names.keys().hasOnly(members)
+        && names[members[0]] is string
+        && names[members[0]].size() <= 100
+        && names[members[1]] is string
+        && names[members[1]].size() <= 100;
+    }
+
+    function validCardPayload(uid) {
+      let d = request.resource.data;
+      return d.uid == uid
+        && d.keys().hasAll(['v', 'uid', 'name', 'streak', 'today', 'week', 'goal', 'goalPct', 'xp', 'stage', 'at'])
+        && d.keys().hasOnly(['v', 'uid', 'name', 'streak', 'today', 'week', 'goal', 'goalPct', 'xp', 'stage', 'mood', 'status', 'at'])
+        && d.v is number && d.v >= 1 && d.v <= 10
+        && d.name is string && d.name.size() <= 100
+        && d.streak is number && d.streak >= 0 && d.streak <= 10000
+        && d.today is number && d.today >= 0 && d.today <= 100
+        && d.week is number && d.week >= 0 && d.week <= 10000
+        && d.goal is string && d.goal.size() <= 300
+        && d.goalPct is number && d.goalPct >= 0 && d.goalPct <= 100
+        && d.xp is number && d.xp >= 0 && d.xp <= 10000000
+        && d.stage is string && d.stage.size() <= 40
+        && (!('mood' in d) || (d.mood is string && d.mood.size() <= 40))
+        && (!('status' in d) || (d.status is string && d.status.size() <= 120))
+        && d.at == request.time;
+    }
+
+    function onlyMyReactionChanged() {
+      let oldRx = ('reactions' in resource.data && resource.data.reactions is map)
+        ? resource.data.reactions
+        : {};
+      let newRx = request.resource.data.reactions;
+      return newRx is map
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+        && newRx.diff(oldRx).affectedKeys().hasOnly([request.auth.uid])
+        && (
+          !(request.auth.uid in newRx)
+          || (newRx[request.auth.uid] is string
+              && newRx[request.auth.uid].size() > 0
+              && newRx[request.auth.uid].size() <= 16)
+        );
+    }
+
+    function isMyInviteId(id) {
+      let parts = id.split('__');
+      return parts.size() >= 2 && parts[0] == request.auth.uid;
+    }
+
+    function isMyPairId(pid) {
+      let parts = pid.split('__');
+      return parts.size() == 2 && request.auth.uid in parts;
+    }
+
+    // ---- private user profiles ----
+    match /users/{uid} {
+      allow read: if signed() && request.auth.uid == uid;
+      allow create, update: if signed()
+        && request.auth.uid == uid
+        && validUserPayload(uid);
+      allow delete: if false;
+    }
+
+    // ---- private cloud backups ----
+    match /backups/{uid} {
+      allow read: if signed() && request.auth.uid == uid;
+      allow create, update: if signed()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasAll(['data', 'at'])
+        && request.resource.data.keys().hasOnly(['data', 'at'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() > 0
+        && request.resource.data.data.size() <= 900000
+        && request.resource.data.at == request.time;
+      allow delete: if signed() && request.auth.uid == uid;
+    }
+
+    // ---- shared progress cards (owner or verified currently active partner only) ----
+    match /cards/{uid} {
+      allow get: if signed() && (
+        request.auth.uid == uid
+        || isActivePartner(request.auth.uid, uid)
+      );
+      allow list: if false;
+      allow create, update: if signed()
+        && request.auth.uid == uid
+        && validCardPayload(uid);
+      allow delete: if signed() && request.auth.uid == uid;
+    }
+
+    // ---- partner invitations (deterministic id = fromUid__toEmail prevents duplicates) ----
+    match /invites/{id} {
+      allow get: if signed() && (
+        (resource == null && isMyInviteId(id))
+        || (resource != null && (
+          resource.data.fromUid == request.auth.uid
+          || ('acceptedBy' in resource.data && resource.data.acceptedBy == request.auth.uid)
+          || (hasVerifiedEmail() && resource.data.toEmail == myEmail())
+        ))
+      );
+
+      allow list: if signed() && (
+        resource.data.fromUid == request.auth.uid
+        || (hasVerifiedEmail() && resource.data.toEmail == myEmail())
+      );
+
+      allow create: if validPendingInvitePayload(id);
+
+      allow update: if signed() && (
+        // Case A: verified recipient accepts a pending invite atomically with creating/reactivating the pair
+        (
+          hasVerifiedEmail()
+          && resource.data.status == 'pending'
+          && resource.data.toEmail == myEmail()
+          && resource.data.fromUid != request.auth.uid
+          && request.resource.data.status == 'accepted'
+          && request.resource.data.acceptedBy == request.auth.uid
+          && request.resource.data.acceptedByName is string
+          && request.resource.data.acceptedByName.size() <= 100
+          && request.resource.data.pairId is string
+          && request.resource.data.pairId == pairIdFor(resource.data.fromUid, request.auth.uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'pairId', 'acceptedBy', 'acceptedByName'])
+          && existsAfter(/databases/$(database)/documents/pairs/$(request.resource.data.pairId))
+          && getAfter(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.active == true
+          && getAfter(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.inviteId == id
+          && request.auth.uid in getAfter(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.members
+          && resource.data.fromUid in getAfter(/databases/$(database)/documents/pairs/$(request.resource.data.pairId)).data.members
+        )
+        // Case B: verified recipient declines a pending invite
+        || (
+          hasVerifiedEmail()
+          && resource.data.status == 'pending'
+          && resource.data.toEmail == myEmail()
+          && resource.data.fromUid != request.auth.uid
+          && request.resource.data.status == 'declined'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        )
+        // Case C: either member marks an accepted invite ended atomically when deactivating the pair
+        || (
+          resource.data.status == 'accepted'
+          && (resource.data.fromUid == request.auth.uid
+              || ('acceptedBy' in resource.data && resource.data.acceptedBy == request.auth.uid))
+          && request.resource.data.status == 'ended'
+          && ('pairId' in resource.data && resource.data.pairId is string)
+          && existsAfter(/databases/$(database)/documents/pairs/$(resource.data.pairId))
+          && getAfter(/databases/$(database)/documents/pairs/$(resource.data.pairId)).data.active == false
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'endedBy', 'endedAt'])
+          && request.resource.data.endedBy == request.auth.uid
+          && request.resource.data.endedAt == request.time
+        )
+        // Case D: verified sender re-invites after a previous invite was declined/ended/cancelled
+        || (
+          resource.data.fromUid == request.auth.uid
+          && resource.data.status in ['declined', 'ended', 'cancelled']
+          && request.resource.data.toEmail == resource.data.toEmail
+          && validPendingInvitePayload(id)
+        )
+      );
+
+      // Sender may cancel their own pending invite
+      allow delete: if signed()
+        && resource.data.fromUid == request.auth.uid
+        && resource.data.status == 'pending';
+    }
+
+    // ---- partner pairs (deterministic id = minUid__maxUid prevents duplicates) ----
+    match /pairs/{pid} {
+      allow get: if signed() && (
+        (resource == null && isMyPairId(pid))
+        || (resource != null && request.auth.uid in resource.data.members)
+      );
+
+      allow list: if signed() && request.auth.uid in resource.data.members;
+
+      allow create: if signed()
+        && request.resource.data.keys().hasOnly(['members', 'names', 'inviteId', 'active', 'at'])
+        && request.resource.data.members is list
+        && request.resource.data.members.size() == 2
+        && request.resource.data.members[0] is string
+        && request.resource.data.members[1] is string
+        && request.resource.data.members[0] < request.resource.data.members[1]
+        && pid == request.resource.data.members[0] + '__' + request.resource.data.members[1]
+        && request.auth.uid in request.resource.data.members
+        && request.resource.data.active == true
+        && request.resource.data.at == request.time
+        && validNamesMap(request.resource.data.names, request.resource.data.members)
+        && validInviteForPair(request.resource.data.inviteId, request.resource.data.members)
+        && inviteAcceptedAfter(request.resource.data.inviteId, pid);
+
+      allow update: if signed()
+        && request.auth.uid in resource.data.members
+        && (
+          // Deactivate (unpair)
+          (
+            resource.data.active == true
+            && request.resource.data.active == false
+            && request.resource.data.endedBy == request.auth.uid
+            && request.resource.data.endedAt == request.time
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'endedBy', 'endedAt'])
+          )
+          // Reactivate with a fresh verified pending invite accepted in the same batch
+          || (
+            resource.data.active == false
+            && request.resource.data.active == true
+            && request.resource.data.members == resource.data.members
+            && request.resource.data.at == request.time
+            && request.resource.data.endedBy == null
+            && request.resource.data.endedAt == null
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['names', 'inviteId', 'active', 'at', 'endedBy', 'endedAt'])
+            && validNamesMap(request.resource.data.names, resource.data.members)
+            && validInviteForPair(request.resource.data.inviteId, resource.data.members)
+            && inviteAcceptedAfter(request.resource.data.inviteId, pid)
+          )
+        );
+
+      allow delete: if false;
+
+      // ---- shared comments & per-user reactions (active pair members only) ----
+      match /comments/{cid} {
+        allow read: if isActivePairMember(pid);
+
+        allow create: if isActivePairMember(pid)
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'text', 'at', 'reactions'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 100
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.text.matches('(?s).*\\S.*')
+          && request.resource.data.at == request.time
+          && (!('reactions' in request.resource.data)
+              || (request.resource.data.reactions is map && request.resource.data.reactions.size() == 0));
+
+        allow update: if isActivePairMember(pid) && onlyMyReactionChanged();
+
+        allow delete: if false;
+      }
+    }
+
+    // ---- minimal directory for admin stats (NAME + timestamps + platform ONLY; NO email or private data) ----
+    match /directory/{uid} {
+      allow get: if signed() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signed()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasAll(['name', 'joinedAt', 'lastActiveAt', 'platform'])
+        && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'lastActiveAt', 'platform'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 100
+        && validPlatform(request.resource.data.platform)
+        && request.resource.data.joinedAt == request.time
+        && request.resource.data.lastActiveAt == request.time;
+      allow update: if signed()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'lastActiveAt', 'platform'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 100
+        && validPlatform(request.resource.data.platform)
+        && request.resource.data.lastActiveAt == request.time;
+      allow delete: if false;
+    }
+
+    // ---- anonymous PWA install counts (create-once per device; admin-read only; NO personal data) ----
+    match /installs/{deviceId} {
+      allow get, list: if isAdmin();
+      allow create: if deviceId.size() >= 16
+        && deviceId.size() <= 80
+        && request.resource.data.keys().hasAll(['platform', 'source', 'installedAt'])
+        && request.resource.data.keys().hasOnly(['platform', 'source', 'installedAt'])
+        && validPlatform(request.resource.data.platform)
+        && request.resource.data.source in ['appinstalled', 'standalone']
+        && request.resource.data.installedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // ---- user feedback (anyone may submit; ONLY admin can read or delete; NO email stored) ----
+    match /feedback/{fid} {
+      allow get, list, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasAll(['type', 'message', 'name', 'page', 'platform', 'at'])
+        && request.resource.data.keys().hasOnly(['type', 'message', 'name', 'page', 'platform', 'at'])
+        && request.resource.data.type in ['bug', 'idea', 'love', 'other']
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.message.matches('(?s).*\\S.*')
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.page is string
+        && request.resource.data.page.size() <= 40
+        && validPlatform(request.resource.data.platform)
+        && request.resource.data.at == request.time;
+      allow update: if false;
+    }
+
+    // ---- deny everything else ----
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
